@@ -843,6 +843,70 @@ button, .card { touch-action: manipulation; -webkit-tap-highlight-color: transpa
   .mb-seat .hand .grp .card + .card { margin-left: -15px; }
 }
 
+
+/* ---------- phones, round 2 (Nov 2026): shorter cards and a tighter table so a whole question fits without scrolling ---------- */
+@media (max-width: 700px) {
+  .panel { padding: 12px 11px; }
+  .q-text { font-size: 1.06rem; margin: 2px 0 8px; }
+  .q-kicker { font-size: .74rem; }
+  .challenge-banner { padding: 8px 12px; font-size: 1rem; margin-bottom: 8px; }
+  .challenge-banner .ic { font-size: 1.5rem; }
+  .card { width: 44px; height: 60px; border-radius: 7px; }
+  .card .r { font-size: 1rem; top: 3px; left: 4px; }
+  .card .su { font-size: .88rem; top: 19px; left: 4px; }
+  .card .mid { font-size: 1.3rem; right: 4px; bottom: 2px; }
+  .hand { gap: 4px; padding: 4px 0 2px; }
+  .hand .grp, .hand .hrow:not(:last-child) .grp:last-child { grid-auto-columns: minmax(0, 29px); padding-right: 15px; }
+  .hand-box { padding: 5px 8px 4px; }
+  .hand-label { font-size: .78rem; }
+  .visual { gap: 6px; margin-bottom: 6px; }
+  .contract-badge { font-size: .9rem; padding: 4px 10px; }
+  /* trick table: smaller cards, North and South tucked in toward the middle */
+  .trick-table { padding: 5px 6px; gap: 2px; max-width: 300px; }
+  .trick-table .card { width: 38px; height: 52px; }
+  .trick-table .card .r { font-size: .9rem; top: 2px; left: 3px; }
+  .trick-table .card .su { font-size: .78rem; top: 16px; left: 3px; }
+  .trick-table .card .mid { font-size: 1.05rem; right: 3px; bottom: 2px; }
+  .trick-table .card.qmark { font-size: 1.2rem; }
+  .trick-table .spot-N { margin-bottom: -10px; }
+  .trick-table .spot-S { margin-top: -10px; }
+  .seat-lbl { font-size: .68rem; }
+  .spot-mid { font-size: .74rem; }
+  .spot-mid b { font-size: .95rem; }
+  .sp-wrap .trick-table .spot-N { margin-bottom: -16px; }
+  .sp-wrap .trick-table .spot-S { margin-top: -16px; }
+  .sp-hand { padding: 3px 7px; }
+  .sp-log { max-height: 96px; font-size: .88rem; }
+  .sp-score { font-size: 1rem; }
+  /* feedback and buttons */
+  .feedback { margin-top: 8px; padding: 9px 11px; gap: 9px; }
+  .feedback .fb-ic { font-size: 1.6rem; }
+  .feedback .fb-title { font-size: 1.04rem; }
+  .feedback .fb-why { font-size: .96rem; line-height: 1.38; }
+  .next-row { margin-top: 8px; }
+  .choice { padding: 9px 12px; font-size: 1rem; }
+  .choices { gap: 7px; }
+  .bidbox { padding: 7px; gap: 4px; }
+  .bidbox .row { gap: 4px; }
+  .bidbox button { height: 38px; }
+  .auction { margin: 2px 0 8px; gap: 5px; }
+  .auction .call { padding: 3px 8px; min-width: 62px; }
+  .auction .call .b { font-size: 1.1rem; }
+  table.auction4 td { height: 26px; font-size: 1rem; }
+  table.auction4 th { padding: 4px 8px; }
+  .lesson-head { margin-bottom: 6px; }
+}
+
+@media (max-width: 700px) {
+  /* card questions: a narrow trick table so dummy's cards can sit beside it */
+  .visual .trick-table { width: 222px; max-width: 222px; flex: 0 0 auto; }
+  .visual > div:has(> .hand-box) { flex: 1 1 100px; min-width: 0; margin-bottom: 0 !important; }
+  .visual > div:has(> .hand-box) .hand-box { width: 100%; }
+  .visual > .contract-badge { flex: 0 0 auto; margin-right: 100%; }
+  .bidbox button { height: 35px; }
+  .ladder-chip { margin: 0 0 4px; padding: 6px 11px; }
+  .sp-wrap .trick-table .seat-lbl { font-size: .64rem; }
+}
 </style>
 </head>
 <body>
@@ -5297,6 +5361,37 @@ BQ_LESSONS.basics = {
     player() { return this.data.players.find((p) => p.id === this.data.currentId) || null; },
   };
 
+  /* ---------------- player names ----------------
+     Two names are the same player when they match ignoring capital letters, spaces and punctuation:
+     "AndreAsbury" = "andre asbury" = "Andre-Asbury", and "maxy" = "Max y". */
+  const nameKey = (n) => String(n || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g, '');
+  // merge several result records for the same player: best grade wins, attempts and history add up
+  function mergePlayers(list) {
+    const by = new Map();
+    for (const p of list) {
+      const k = nameKey(p.name) || p.id;
+      if (!by.has(k)) { by.set(k, { id: p.id, name: p.name, avatar: p.avatar, results: {}, mini: null, updatedAt: p.updatedAt || null, ids: [] }); }
+      const g = by.get(k);
+      g.ids.push(p.id);
+      if (p.updatedAt && (!g.updatedAt || new Date(p.updatedAt) > new Date(g.updatedAt))) { g.updatedAt = p.updatedAt; g.name = p.name; g.avatar = p.avatar || g.avatar; }
+      for (const [lid, r] of Object.entries(p.results || {})) {
+        if (!r) continue;
+        const cur = g.results[lid];
+        if (!cur) { g.results[lid] = { attempts: r.attempts || 0, history: (r.history || []).slice(), best: r.best }; continue; }
+        cur.attempts += r.attempts || 0;
+        cur.history = cur.history.concat(r.history || []).sort((a, b) => new Date(a.date) - new Date(b.date));
+        const b = r.best;
+        if (b && (!cur.best || b.pct > cur.best.pct || (b.pct === cur.best.pct && b.challenge && !cur.best.challenge))) cur.best = b;
+        else if (b && b.challenge && cur.best) cur.best = Object.assign({}, cur.best, { challenge: true });
+      }
+      if (p.mini) {
+        g.mini = g.mini || { hands: 0, declared: 0, made: 0, defended: 0, beat: 0, us: 0, them: 0 };
+        for (const k2 of Object.keys(g.mini)) g.mini[k2] += p.mini[k2] || 0;
+      }
+    }
+    return [...by.values()];
+  }
+
   /* ---------------- shared progress ----------------
      When a results server is set (window.BQ_SERVER in index.html), each player's lesson results are also copied there,
      so the teacher can see everyone's progress from any device on the Grown-ups page. */
@@ -5392,6 +5487,8 @@ BQ_LESSONS.basics = {
     }));
     const go = () => {
       const n = name.value.trim();
+      const same = n && store.data.players.find((x) => nameKey(x.name) === nameKey(n));
+      if (same) { store.data.currentId = same.id; store.save(); toast(`Welcome back, ${esc(same.name)}! ${same.avatar}`); showMap(); return; }
       if (!n) { name.focus(); name.style.borderColor = '#d64545'; return; }
       const p = { id: 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: n, avatar: av, created: new Date().toISOString(), results: {} };
       store.data.players.push(p); store.data.currentId = p.id; store.save(); showMap();
@@ -6119,6 +6216,7 @@ BQ_LESSONS.basics = {
   function showGrownups() {
     const built = COURSE.filter((c) => LESSONS[c.id]);
     const ps = store.data.players;
+    const groups = mergePlayers(ps);
     const cells = (p) => built.map((c) => {
       const r = p.results && p.results[c.id];
       if (!r || !r.best) return '<td class="muted">—</td>';
@@ -6128,7 +6226,7 @@ BQ_LESSONS.basics = {
     }).join('');
     const head = (extra, first = '') => `<tr><th>Player</th>${first}${built.map((c) => `<th>${c.icon}<br>${fmt(c.short || c.title)}</th>`).join('')}${extra}</tr>`;
     const wireTips = () => app.querySelectorAll('table.scores td[title]').forEach((td) => (td.onclick = () => { if (TOUCH) toast(esc(td.title)); }));
-    const rows = ps.map((p) => `<tr><td class="nm">${p.avatar} ${esc(p.name)}</td>${cells(p)}<td><button class="btn ghost small" data-del="${p.id}">Delete</button></td></tr>`).join('');
+    const rows = groups.map((p) => `<tr><td class="nm">${p.avatar} ${esc(p.name)}${p.ids.length > 1 ? ` <span class="muted" style="font-size:.75rem">(${p.ids.length} profiles)</span>` : ''}</td>${cells(p)}<td><button class="btn ghost small" data-del="${p.ids.join(',')}">Delete</button></td></tr>`).join('');
     render(`<div class="wrap"><div class="panel">
       <h2>👩‍🏫 Scoreboard</h2>
       <p class="muted">Best grade for each player on this ${TOUCH ? 'device (tap a grade for details)' : 'computer (hover for details)'}. 🏆 = solved the challenge problem. Scores are saved in this browser only.</p>
@@ -6146,6 +6244,7 @@ BQ_LESSONS.basics = {
         const box = document.getElementById('gu-all'); if (!box) return;
         if (!ok) { box.innerHTML = `<div class="callout c-red">${esc((d && d.error) || 'The server had a problem.')}</div>`; return; }
         if (!d.players.length) { box.innerHTML = '<p>Nobody has finished a lesson yet.</p>'; return; }
+        d.players = mergePlayers(d.players).sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
         const done = (p) => built.filter((c) => p.results && p.results[c.id] && p.results[c.id].best).length;
         box.innerHTML = `<p><b>${d.players.length}</b> player${d.players.length > 1 ? 's' : ''}.</p>
           <div style="overflow-x:auto"><table class="scores">${head('<th>🎲<br>hands</th>', '<th>Lessons<br>done</th><th>Last<br>active</th>')}
@@ -6154,10 +6253,11 @@ BQ_LESSONS.basics = {
       }).catch(() => { const box = document.getElementById('gu-all'); if (box) box.innerHTML = '<div class="callout c-red">Can’t reach the server right now. Check the internet connection and open this page again.</div>'; });
     }
     app.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => {
-      const p = ps.find((x) => x.id === b.dataset.del);
+      const ids = b.dataset.del.split(',');
+      const p = ps.find((x) => x.id === ids[0]);
       if (p) askConfirm(`Delete ${p.name} and all their scores?`, 'Delete', () => {
-        store.data.players = ps.filter((x) => x !== p);
-        if (store.data.currentId === p.id) store.data.currentId = null;
+        store.data.players = ps.filter((x) => !ids.includes(x.id));
+        if (ids.includes(store.data.currentId)) store.data.currentId = null;
         store.save(); showGrownups();
       });
     }));
@@ -6167,7 +6267,7 @@ BQ_LESSONS.basics = {
   }
   function downloadCSV() {
     const lines = [['player', 'lesson', 'date', 'percent', 'grade', 'stars', 'challenge_solved', 'score', 'max', 'seconds'].join(',')];
-    store.data.players.forEach((p) => Object.entries(p.results || {}).forEach(([lid, r]) => (r.history || []).forEach((h) => {
+    mergePlayers(store.data.players).forEach((p) => Object.entries(p.results || {}).forEach(([lid, r]) => (r.history || []).forEach((h) => {
       const title = (COURSE.find((c) => c.id === lid) || { title: lid }).title.replace(/[♠♥♦♣]/g, (s) => ({ '♠': 'S', '♥': 'H', '♦': 'D', '♣': 'C' }[s]));
       lines.push([`"${p.name.replace(/"/g, '""')}"`, `"${title}"`, h.date, h.pct, h.grade, h.stars, h.challenge ? 'yes' : 'no', h.score, h.max, h.secs].join(','));
     })));
