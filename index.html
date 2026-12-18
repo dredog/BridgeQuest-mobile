@@ -355,6 +355,9 @@ table.auction4 td { text-align: center; padding: 4px 8px; font-weight: 900; font
 /* duplicate MiniBridge */
 .free-play.dup-tile { background: linear-gradient(90deg, #efe6ff, #fff); border-color: #7c3aed; margin-top: -8px; }
 .free-play.dup-tile .go { color: #6d28d9; }
+.free-play.home-tile { background: linear-gradient(90deg, #e3f1ff, #fff); border-color: #2563eb; margin-top: -8px; }
+.free-play.home-tile .go { color: #1d4ed8; }
+.home-link { display: block; margin: 16px auto 0; background: none; border: 0; color: #fff; font-weight: 800; text-decoration: underline; opacity: .92; }
 .dup-btns { margin-top: 14px; gap: 10px; }
 .dup-big { font-size: 3rem; font-weight: 900; color: var(--felt); line-height: 1.1; margin-top: 6px; }
 .dup-table { width: 100%; }
@@ -5466,7 +5469,9 @@ BQ_LESSONS.basics = {
           return `<button class="player-card" data-id="${p.id}"><span class="av">${p.avatar}</span><div class="nm">${esc(p.name)}</div><div class="sub">${done} lesson${done === 1 ? '' : 's'} played</div></button>`;
         }).join('')}
         <button class="player-card new" id="new-player"><span class="av">➕</span><div class="nm">New player</div><div class="sub">Make your badge</div></button>
-      </div></div></div>`);
+      </div></div>
+      <button class="home-link" id="home-score-link">🏠 Just want to score a home game of rubber bridge or Chicago? Click here</button></div>`);
+    document.getElementById('home-score-link').onclick = () => { location.href = 'homescore.html'; };
     app.querySelectorAll('.player-card[data-id]').forEach((b) => (b.onclick = () => { store.data.currentId = b.dataset.id; store.save(); showMap(); }));
     document.getElementById('new-player').onclick = showNewPlayer;
   }
@@ -5520,7 +5525,9 @@ BQ_LESSONS.basics = {
       <div class="hero"><h1>${p.avatar} ${esc(p.name)}’s Quest Map</h1><p>Pick a lesson. Each one takes about 10–15 minutes and ends with a ⭐ Challenge!</p></div>
       <button class="free-play" id="free-play"><span class="ic">🎲</span><span><b>Free Play: MiniBridge</b><br><span class="bl">Play whole hands against the computer — no bidding, just play!</span></span><span class="go">Play ▶</span></button>
       ${window.BQ_MINI && window.BQ_MINI.hasDuplicate ? '<button class="free-play dup-tile" id="dup-play"><span class="ic">🏆</span><span><b>Duplicate MiniBridge</b><br><span class="bl">Play the same deals as everyone else and see how you compare!</span></span><span class="go">Play ▶</span></button>' : ''}
+      <button class="free-play home-tile" id="home-score"><span class="ic">🏠</span><span><b>Score a game at home</b><br><span class="bl">Rubber bridge or Chicago — keeps score for your 4-person game and tracks dealer &amp; vulnerability.</span></span><span class="go">Open ▶</span></button>
       <div class="map">${tiles}</div></div>`);
+    document.getElementById('home-score').onclick = () => { location.href = 'homescore.html'; };
     app.querySelectorAll('.lesson-tile[data-id]').forEach((b) => (b.onclick = () => startLesson(b.dataset.id)));
     document.getElementById('free-play').onclick = () => window.BQ_MINI && window.BQ_MINI.start();
     const dupTile = document.getElementById('dup-play');
