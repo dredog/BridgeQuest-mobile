@@ -920,6 +920,8 @@ button, .card { touch-action: manipulation; -webkit-tap-highlight-color: transpa
   <noscript>Bridge Quest needs JavaScript turned on.</noscript>
   <!-- Duplicate MiniBridge: the address of the results server.  Leave it empty ('') to hide the Duplicate tile. -->
   <script>window.BQ_SERVER = 'https://bridgequest-server-production.up.railway.app';</script>
+  <!-- Pre-Christmas Challenge: leave false until the NEW server (BridgeQuest-server with the 'xmas' game) is deployed, then set true. -->
+  <script>window.BQ_XMAS_ON = false;</script>
   <script>
 /* Bridge Quest - core bridge helpers and the camp's bidding rules.
    Hands are written "spades.hearts.diamonds.clubs" with T for 10 and - for a void,
@@ -1331,12 +1333,13 @@ button, .card { touch-action: manipulation; -webkit-tap-highlight-color: transpa
   }
 
   /* ---------------- play state ---------------- */
-  function newPlay(hands, contract, declarer) {
+  function newPlay(hands, contract, declarer, info) {
     const h = {}; SEATS.forEach((s) => (h[s] = hands[s].slice()));
     return {
       hands: h, start: JSON.parse(JSON.stringify(hands)), contract, trump: contract.strain === 'N' ? null : contract.strain,
       declarer, dummy: partnerOf(declarer), leader: nextSeat(declarer), trick: [], played: [], history: [],
       tricks: { NS: 0, EW: 0 }, dummyVisible: false, firstLed: { N: null, E: null, S: null, W: null },
+      info: info || null,                              // optional public facts: announced HCP, auction-based suit lengths (see the table model)
     };
   }
   const turnOf = (st) => (st.trick.length ? nextSeat(st.trick[0].seat, st.trick.length) : st.leader);
@@ -1407,6 +1410,7 @@ button, .card { touch-action: manipulation; -webkit-tap-highlight-color: transpa
     const L = legalCards(st, seat);
     if (L.length === 1) return L[0];
     const K = knowledge(st, seat);
+    if (smartOn(st, seat)) return smartPlay(st, seat, L, K);
     if (!st.trick.length) return st.history.length === 0 ? openingLead(st, seat) : chooseLead(st, seat, K);
     return chooseFollow(st, seat, L, K);
   }
@@ -1703,8 +1707,447 @@ button, .card { touch-action: manipulation; -webkit-tap-highlight-color: transpa
     return pick;
   }
 
+  /* ---------------- the table model ----------------
+     What a player can know about the hands they cannot see: how many cards each hidden player still holds, which suits they
+     are void in (from failing to follow suit), how many high-card points they still hold, and — when there was an auction — how
+     long each suit can be.  Everything is derived from public information only (own hand, dummy once down, cards played,
+     the HCP counts announced at the table, the auction).  sampleLayouts() deals the unseen cards out in many ways that fit
+     those facts, so a decision can ask "how often is the king with declarer?" instead of guessing.
+     st.info (optional, set by newPlay): { hcp: {N,E,S,W} announced, lens: {seat: {S:[lo,hi],…}} from the auction, auction } */
+  function playedBy(st) {
+    const by = { N: [], E: [], S: [], W: [] };
+    for (const h of st.history) for (const t of h.cards) by[t.seat].push(t.card);
+    for (const t of st.trick) by[t.seat].push(t.card);
+    return by;
+  }
+  function knownVoids(st) {
+    const v = { N: new Set(), E: new Set(), S: new Set(), W: new Set() };
+    const scan = (cards) => { const led = cards[0].card[0]; for (const t of cards.slice(1)) if (t.card[0] !== led) v[t.seat].add(led); };
+    for (const h of st.history) scan(h.cards);
+    if (st.trick.length) scan(st.trick);
+    return v;
+  }
+  function buildModel(st, viewer) {
+    const by = playedBy(st), voids = knownVoids(st), info = st.info || {};
+    const seen = new Set([viewer]);
+    if (viewer === st.declarer || viewer === st.dummy) { seen.add(st.declarer); seen.add(st.dummy); }
+    else if (st.dummyVisible) seen.add(st.dummy);
+    const hidden = SEATS.filter((s) => !seen.has(s));
+    const taken = new Set(st.played);
+    seen.forEach((s) => st.hands[s].forEach((c) => taken.add(c)));
+    const unseenCards = [];
+    SUITS.forEach((s) => RANKS.split('').forEach((r) => { if (!taken.has(s + r)) unseenCards.push(s + r); }));
+    const m = { viewer, hidden, unseen: unseenCards, seats: {}, hcpUnseen: hcpOf(unseenCards) };
+    for (const s of hidden) {
+      const playedHere = by[s];
+      const sm = { count: 13 - playedHere.length, voids: voids[s], hcp: [0, m.hcpUnseen], len: {} };
+      if (info.hcp && info.hcp[s] != null) { const left = info.hcp[s] - hcpOf(playedHere); sm.hcp = [left, left]; }
+      else if (info.hcpRange && info.hcpRange[s]) sm.hcp = [Math.max(0, info.hcpRange[s][0] - hcpOf(playedHere)), info.hcpRange[s][1] - hcpOf(playedHere)];
+      for (const su of SUITS) {
+        const gone = playedHere.filter((c) => c[0] === su).length;
+        const lr = info.lens && info.lens[s] && info.lens[s][su];
+        sm.len[su] = lr ? [Math.max(0, lr[0] - gone), Math.max(0, lr[1] - gone)] : [0, 13];
+        if (voids[s].has(su)) sm.len[su] = [0, 0];
+      }
+      m.seats[s] = sm;
+    }
+    return m;
+  }
+  // how far a proposed layout is from fitting the facts (0 = fits)
+  function layoutMisfit(m, lay) {
+    let bad = 0;
+    for (const s of m.hidden) {
+      const sm = m.seats[s], cs = lay[s];
+      const h = hcpOf(cs); bad += Math.max(0, sm.hcp[0] - h) + Math.max(0, h - sm.hcp[1]);
+      for (const su of SUITS) { const n = cs.filter((c) => c[0] === su).length; bad += 3 * (Math.max(0, sm.len[su][0] - n) + Math.max(0, n - sm.len[su][1])); }
+    }
+    return bad;
+  }
+  function sampleLayout(m, rnd = Math.random) {
+    const pool = m.unseen.slice();
+    for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+    const lay = {}; let k = 0;
+    for (const s of m.hidden) { lay[s] = pool.slice(k, k + m.seats[s].count); k += m.seats[s].count; }
+    if (m.hidden.length < 2) return lay;
+    let bad = layoutMisfit(m, lay);
+    for (let it = 0; it < 400 && bad > 0; it++) {              // swap one card between two hands whenever that fits the facts better
+      const a = m.hidden[Math.floor(rnd() * m.hidden.length)];
+      let b = m.hidden[Math.floor(rnd() * m.hidden.length)]; if (a === b) continue;
+      const i = Math.floor(rnd() * lay[a].length), j = Math.floor(rnd() * lay[b].length);
+      const ca = lay[a][i], cb = lay[b][j]; lay[a][i] = cb; lay[b][j] = ca;
+      const nb = layoutMisfit(m, lay);
+      if (nb <= bad) bad = nb; else { lay[a][i] = ca; lay[b][j] = cb; }
+    }
+    return bad === 0 ? lay : null;
+  }
+  function sampleLayouts(m, n, rnd = Math.random) {
+    const out = [];
+    for (let tries = 0; out.length < n && tries < n * 6; tries++) { const l = sampleLayout(m, rnd); if (l) out.push(l); }
+    return out;
+  }
+  // chance (0..1) that each unseen card is held by each hidden player, from `n` sampled layouts
+  function cardOdds(m, n = 200, rnd = Math.random) {
+    const lays = sampleLayouts(m, n, rnd), odds = {};
+    m.unseen.forEach((c) => { odds[c] = {}; m.hidden.forEach((s) => (odds[c][s] = 0)); });
+    lays.forEach((l) => m.hidden.forEach((s) => l[s].forEach((c) => { odds[c][s] += 1 / lays.length; })));
+    return { odds, samples: lays.length };
+  }
+
+  /* ---------------- reading the auction ----------------
+     interpretAuction(calls, dealer) turns a bidding sequence into facts about each hand, using the camp's bidding rules:
+       hcpRange[seat] = [lo, hi]   len[seat][suit] = [lo, hi]   suits[seat] = suits that player bid naturally
+       needHonor = [{seat, suit}] (a stopper they must hold)   weak[...] etc.
+     It is deliberately modest: it knows openings, responses, simple rebids, overcalls and doubles; anything else adds nothing. */
+  function interpretAuction(calls, dealer) {
+    const out = { hcpRange: {}, len: {}, suits: {}, needHonor: [], notes: [] };
+    SEATS.forEach((s) => { out.len[s] = {}; out.suits[s] = []; });
+    const setLen = (seat, su, lo, hi) => { const o = out.len[seat][su] || [0, 13]; out.len[seat][su] = [Math.max(o[0], lo), Math.min(o[1], hi)]; };
+    const setHcp = (seat, lo, hi) => { const o = out.hcpRange[seat] || [0, 40]; out.hcpRange[seat] = [Math.max(o[0], lo), Math.min(o[1], hi)]; };
+    const parse = (c) => { const m = /^([1-7])(C|D|H|S|NT|N)$/.exec(c); return m ? { level: +m[1], strain: m[2] === 'NT' ? 'N' : m[2] } : null; };
+    let seat = dealer, opener = null, bidsBy = {}, lastBid = null;
+    SEATS.forEach((s) => (bidsBy[s] = []));
+    const side = (s) => sideOf(s);
+    for (const call of calls) {
+      const b = parse(call);
+      if (call === 'P') { if (!bidsBy[seat].length && !opener) setHcp(seat, 0, 11); seat = nextSeat(seat); continue; }
+      if (call === 'X' || call === 'XX') { seat = nextSeat(seat); continue; }
+      if (!b) { seat = nextSeat(seat); continue; }
+      const mine = bidsBy[seat], prev = mine.filter(Boolean), partner = partnerOf(seat);
+      const partnerBids = bidsBy[partner].filter(Boolean);
+      const oppBid = lastBid && side(lastBid.seat) !== side(seat);
+      const natural = b.strain !== 'N';
+      if (!opener) {                                                   // ---- opening bid ----
+        opener = seat;
+        if (b.level === 1 && natural) { setHcp(seat, 12, 21); setLen(seat, b.strain, 'HS'.includes(b.strain) ? 5 : 3, 13); out.suits[seat].push(b.strain); }
+        else if (b.level === 1) { setHcp(seat, 15, 17); SUITS.forEach((su) => setLen(seat, su, 2, 5)); }
+        else if (b.level === 2 && b.strain === 'N') { setHcp(seat, 20, 21); SUITS.forEach((su) => setLen(seat, su, 2, 5)); }
+        else if (b.level === 2 && b.strain === 'C') { setHcp(seat, 22, 40); }
+        else if (b.level === 2 && natural) { setHcp(seat, 5, 11); setLen(seat, b.strain, 6, 6); out.suits[seat].push(b.strain); }
+        else if (b.level >= 3 && natural) { setHcp(seat, 4, 10); setLen(seat, b.strain, 7, 13); out.suits[seat].push(b.strain); }
+      } else if (side(seat) === side(opener) && seat !== opener) {      // ---- responder ----
+        const oSuit = out.suits[opener][0], first = !prev.length;
+        if (first) {
+          if (natural && b.strain === oSuit) {                          // raise
+            setLen(seat, b.strain, 3, 13);
+            if (b.level === 2) setHcp(seat, 6, 9); else if (b.level === 3) setHcp(seat, 10, 12); else setHcp(seat, 13, 15);
+          } else if (natural) {
+            out.suits[seat].push(b.strain); setLen(seat, b.strain, b.level === 1 ? 4 : 5, 13);
+            if (b.level === 1) setHcp(seat, 6, 40); else setHcp(seat, 10, 40);
+          } else if (b.level === 1) setHcp(seat, 6, 9);
+          else if (b.level === 2) setHcp(seat, 11, 12);
+          else setHcp(seat, 13, 15);
+        } else {
+          const own = prev.find((x) => x.strain !== 'N' && out.suits[seat].includes(x.strain));
+          if (natural && own && b.strain === own.strain) {              // rebid own suit: extra length; non-forcing so limited
+            setLen(seat, b.strain, 5, 13); if (b.level === 3) { setHcp(seat, 10, 12); setLen(seat, b.strain, 5, 7); }
+            if (oSuit) setLen(seat, oSuit, 0, 'HS'.includes(oSuit) ? 2 : 3);             // did not support opener's suit
+            const oSecond = out.suits[opener][1]; if (oSecond) setLen(seat, oSecond, 0, 'HS'.includes(oSecond) ? 2 : 3);
+          } else if (natural && b.strain !== oSuit) { out.suits[seat].push(b.strain); setLen(seat, b.strain, 4, 13); }
+          else if (natural) setLen(seat, b.strain, 3, 13);
+        }
+      } else if (seat === opener) {                                      // ---- opener's rebid ----
+        const first = prev.length === 1;
+        if (natural && prev.some((x) => x.strain === b.strain)) setLen(seat, b.strain, 6, 13);
+        else if (natural && first) { out.suits[seat].push(b.strain); setLen(seat, b.strain, 4, 13); }
+        else if (natural && partnerBids.some((x) => x.strain === b.strain)) setLen(seat, b.strain, 4, 13);
+        else if (!natural && first && b.level === 1) setHcp(seat, 12, 14);
+        else if (!natural && first && b.level === 2) setHcp(seat, 18, 19);
+        else if (!natural && !first) {                                   // later notrump bid: stoppers and extra values
+          setHcp(seat, 14, 21);
+          SUITS.forEach((su) => { if (!out.suits[seat].includes(su) && !out.suits[partnerOf(seat)].includes(su)) out.needHonor.push({ seat, suit: su }); });
+        }
+      } else if (oppBid || lastBid) {                                    // ---- defender's overcall ----
+        if (natural) { out.suits[seat].push(b.strain); setLen(seat, b.strain, 5, 13); setHcp(seat, b.level === 1 ? 8 : 10, 17); }
+        else setHcp(seat, 15, 18);
+      }
+      mine.push(b); bidsBy[seat] = mine; lastBid = { seat, level: b.level, strain: b.strain };
+      seat = nextSeat(seat);
+    }
+    return out;
+  }
+
+  /* ---------------- smart defense ----------------
+     Switched on by newPlay(..., { smart: true }).  Defenders then use: the table model, auction-based opening leads,
+     signals (attitude, count, suit preference on discards) that partner's cards are READ for, hold-ups and "take the ace now". */
+  const smartOn = (st, seat) => !!(st.info && st.info.smart) && sideOf(seat) !== sideOf(st.declarer);
+  const highCnt = (cs) => cs.filter((c) => cv(c) >= 9).length;
+  const guessN = 40;                                         // layouts sampled per decision
+
+  function interiorTop(cs) {                                 // J from KJ10x / AJ10x
+    const v = cs.map(cv);
+    return v.length >= 3 && (v[1] === 11 || v[1] === 10) && v[1] - v[2] === 1 && v[0] - v[1] >= 2 && v[0] - v[1] <= 3 ? cs[1] : null;
+  }
+  const twoTouch = (cs) => cs.length >= 2 && cv(cs[0]) >= 12 && cv(cs[1]) === cv(cs[0]) - 1;       // K-Q, Q-J (A-K is handled on its own)
+  // notrump: the card to lead from three "high" cards (10 and 9 count): top of a touching or broken sequence, else null
+  function ntHonor(cs) {
+    const v = cs.map(cv); if (cs.length < 3) return null;
+    if (v[1] === v[0] - 1 && v[2] === v[1] - 1 && v[0] >= 9) return cs[0];                   // KQJ, QJ10, J109, 1098 ...
+    if (v[0] === 13 && v[1] === 12 && v[2] === 10) return cs[0];                              // KQ10
+    if (v[1] === v[2] + 1 && v[1] >= 9 && v[0] - v[1] <= 3 && v[0] >= 11 && v[0] - v[1] >= 2) return cs[1];   // AQJ -> Q, KJ10 -> J, AJ10 -> J, Q109 -> 10
+    return null;
+  }
+  // which card of a chosen suit? (cs sorted high to low)
+  function smLeadCard(cs, ctx) {
+    const n = cs.length, v = cs.map(cv), has = (x) => v.includes(x);
+    if (n === 1) return cs[0];
+    if (ctx.trump) {
+      if (has(14) && has(13)) return cs[0];                  // ace from AK
+      if ((seqTop(cs) || twoTouch(cs)) && v[0] >= 11) return cs[0];   // top of touching honors
+      const it = interiorTop(cs); if (it) return it;
+      if (has(14)) return cs[0];                             // never low from an ace against a suit
+    } else {
+      const nh = ntHonor(cs); if (nh) return nh;
+      if (ctx.poor) return cs[0];                            // long poor suit: high spot card ("high for hate")
+    }
+    if (n === 2) return cs[0];
+    if (n === 3) return v[0] >= 11 ? cs[2] : cs[1];          // low from an honor; middle (MUD) from three small
+    return cs[3];                                            // fourth highest
+  }
+  function smartOpeningLead(st, seat) {
+    const h = st.hands[seat], T = st.trump, info = st.info || {}, partner = partnerOf(seat);
+    const pH = info.hcp ? info.hcp[partner] : null;
+    const suits = info.suits || {};
+    const dSuits = new Set([...(suits[st.declarer] || []), ...(suits[st.dummy] || [])]), pSuits = new Set(suits[partner] || []);
+    const nTr = T ? inSuit(h, T).length : 0;
+    const bidAny = dSuits.size + pSuits.size > 0;
+    let best = null;
+    for (const s of SUITS) {
+      const cs = inSuit(h, s).sort(byHigh); if (!cs.length) continue;
+      const n = cs.length, v = cs.map(cv), has = (x) => v.includes(x), hi = highCnt(cs);
+      const touching = seqTop(cs) || twoTouch(cs) || !!interiorTop(cs);
+      const pBid = pSuits.has(s), dBid = dSuits.has(s);
+      let sc = 0, poor = false;
+      if (T) {
+        if (s === T) sc = 38;
+        else if (has(14) && has(13)) sc = 100;
+        else if (touching && v[0] >= 12) sc = 82 + (n >= 3 ? 3 : 0);
+        else if (touching && v[0] === 11) sc = 62;
+        else if (n === 1) sc = nTr >= 1 ? (nTr <= 3 ? 76 : 58) : 4;
+        else if (n === 2 && nTr >= 3) sc = 30;
+        else {
+          sc = 20 - (n >= 5 ? 6 : 0);                         // a "poor" suit: a spot card we would rather not get back
+          if (has(14)) sc = -35 - (n >= 3 ? 40 : 0);          // unsupported ace; low away from an ace is a cardinal sin
+          else if (has(13)) sc = n === 2 ? -25 : (pH == null ? -22 : pH >= 7 ? -6 : pH <= 3 ? -50 : -22);   // away from a king
+          else if (has(12)) sc = pH == null ? -8 : pH >= 6 ? 2 : pH <= 3 ? -30 : -8;                          // away from a queen
+          else if (has(11)) sc = pH != null && pH <= 3 ? 8 : 14;
+          if (n === 2 && !has(14)) sc -= 6;                   // top of a doubleton is wary
+          if (n === 4 && hi === 1) sc -= 6;                   // frozen suit
+        }
+        if (s !== T && n === 3 && sc > 0 && sc < 40 && !has(14)) sc += 2;
+      } else {
+        const strong = !!ntHonor(cs);
+        sc = 5 * n + (n >= 4 ? 6 * hi : 2 * hi) + (strong ? 12 : 0) + (n >= 5 ? 6 : 0);
+        if (n >= 4 && v[0] < 11) { sc = 5 * n + 4; poor = true; }
+        if (pH != null && pH <= 2 && n >= 4) sc *= 0.6;       // no entries in partner's hand: a long suit will not get cashed
+        if (n === 1 && has(14)) sc -= 20;
+        if (n <= 2 && !strong) sc -= 12;
+      }
+      if (pBid) sc += 80;
+      if (dBid) sc -= 60;
+      if (bidAny && !pBid && !dBid && !(T && s === T)) sc += 8;           // an unbid suit
+      if (!T && info.noMajorFit && 'HS'.includes(s)) sc += 8;
+      if (!best || sc > best.sc) best = { sc, card: smLeadCard(cs, { trump: !!T, poor }), s };
+    }
+    return best.card;
+  }
+
+  /* ---------------- signals: reading ---------------- */
+  function readSignals(st, seat) {
+    const partner = partnerOf(seat), sig = { att: {}, pref: {}, parity: {}, partnerLed: null };
+    const tricks = st.history.map((h) => h.cards).concat(st.trick.length ? [st.trick] : []);
+    const seenDiscard = {}, plays = {};
+    for (const t of tricks) {
+      const led = t[0].card[0], leader = t[0].seat; let winner = t[0];
+      for (let i = 0; i < t.length; i++) {
+        const { seat: s, card } = t[i];
+        const winsNow = i > 0 && beats(card, winner.card, st.trump) && (t.length === 4 ? true : true);
+        if (i > 0 && beats(card, winner.card, st.trump)) winner = t[i];
+        if (s !== partner) continue;
+        if (i === 0) { if (st.history.length && t === tricks[0]) sig.partnerLed = card[0]; continue; }
+        if (card[0] === led) {
+          if (leader === seat && !winsNow) sig.att[led] = cv(card) >= 8 ? 1 : cv(card) <= 5 ? -1 : (sig.att[led] || 0);
+          if (sideOf(leader) === sideOf(st.declarer) && !winsNow) (plays[led] = plays[led] || []).push(cv(card));
+        } else if (card[0] !== st.trump && !seenDiscard[card[0]]) {
+          seenDiscard[card[0]] = true; sig.pref[card[0]] = cv(card) >= 8 ? 1 : cv(card) <= 5 ? -1 : 0;
+        }
+      }
+    }
+    for (const su of Object.keys(plays)) if (plays[su].length >= 2 && plays[su][0] !== plays[su][1]) sig.parity[su] = plays[su][0] > plays[su][1] ? 0 : 1;
+    return sig;
+  }
+  // the model with everything a defender can add: the auction, partner's count signal, the Rule of 11
+  function smartModel(st, seat) {
+    const m = buildModel(st, seat), info = st.info || {};
+    const partner = partnerOf(seat), sig = readSignals(st, seat), by = playedBy(st);
+    const sm = m.seats[partner];
+    if (sm) {
+      m.parity = {};
+      for (const su of Object.keys(sig.parity)) m.parity[su] = { seat: partner, par: sig.parity[su], played: by[partner].filter((c) => c[0] === su).length };
+      // Rule of 11: partner's opening lead against notrump was (most likely) 4th highest
+      const first = st.history[0] ? st.history[0].cards[0] : null;
+      if (!st.trump && first && first.seat === partner && cv(first.card) <= 9) {
+        const su = first.card[0], r = cv(first.card);
+        const vis = [...st.hands[seat], ...st.hands[st.dummy], ...st.played].filter((c) => c[0] === su && cv(c) > r && !by[partner].includes(c)).length;
+        const playedHigher = by[partner].filter((c) => c[0] === su && cv(c) > r).length;
+        if (11 - r - vis >= 0) m.rule11 = { seat: partner, suit: su, rank: r, remaining: 3 - playedHigher };
+      }
+    }
+    return m;
+  }
+  function smartMisfit(m, lay) {
+    let bad = layoutMisfit(m, lay);
+    if (m.parity) for (const su of Object.keys(m.parity)) { const p = m.parity[su]; if (lay[p.seat]) { const orig = lay[p.seat].filter((c) => c[0] === su).length + p.played; if (orig % 2 !== p.par) bad += 2; } }
+    if (m.rule11 && lay[m.rule11.seat]) { const r = m.rule11, n = lay[r.seat].filter((c) => c[0] === r.suit && cv(c) > r.rank).length; bad += 3 * Math.abs(n - r.remaining); }
+    return bad;
+  }
+  function smartSample(m, n, rnd = Math.random) {
+    const out = [];
+    for (let tries = 0; out.length < n && tries < n * 5; tries++) {
+      const pool = m.unseen.slice();
+      for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+      const lay = {}; let k = 0;
+      for (const s of m.hidden) { lay[s] = pool.slice(k, k + m.seats[s].count); k += m.seats[s].count; }
+      let bad = smartMisfit(m, lay);
+      for (let it = 0; it < 300 && bad > 0 && m.hidden.length > 1; it++) {
+        const a = m.hidden[Math.floor(rnd() * m.hidden.length)], b = m.hidden[Math.floor(rnd() * m.hidden.length)]; if (a === b) continue;
+        const i = Math.floor(rnd() * lay[a].length), j = Math.floor(rnd() * lay[b].length);
+        const ca = lay[a][i], cb = lay[b][j]; lay[a][i] = cb; lay[b][j] = ca;
+        const nb = smartMisfit(m, lay);
+        if (nb <= bad) bad = nb; else { lay[a][i] = ca; lay[b][j] = cb; }
+      }
+      if (bad === 0) out.push(lay);
+    }
+    return out;
+  }
+
+  /* ---------------- ducking and taking the ace (Defense 3) ---------------- */
+  function dummyEntries(st, K, S) {
+    let e = 0;
+    for (const c of st.hands[st.dummy]) {
+      if (c[0] === S) continue;
+      if (isMaster(st, K, c)) e += 1;
+      else if (cv(c) >= 12 && unseen(K, c[0]).filter((u) => cv(u) > cv(c)).length <= 1) e += 0.5;
+    }
+    return e;
+  }
+  function aceDecision(st, seat, L, K, ace) {
+    const S = ace[0], T = st.trump, decl = st.declarer, dum = st.dummy;
+    const lowCard = L.slice().sort(byHigh).pop();
+    const defNeed = 14 - (st.contract.level + 6);                                  // tricks the defense needs to beat the contract
+    const defWon = st.tricks[sideOf(seat)];
+    const masters = SUITS.reduce((n, su) => n + inSuit(st.hands[seat], su).filter((c) => isMaster(st, K, c)).length, 0);
+    if (defWon + masters >= defNeed && masters > 0) return ace;                    // it is the setting trick: take it
+    const dSuit = inSuit(st.hands[dum], S);
+    const m = smartModel(st, seat);
+    const lays = smartSample(m, guessN);
+    if (!lays.length) return null;
+    const declPlayedNow = st.trick.some((t) => t.seat === decl);
+    const after = lays.map((l) => l[decl].filter((c) => c[0] === S).length - (declPlayedNow ? 0 : 1));   // declarer's cards left in the suit after this trick
+    const pOut = after.filter((n) => n <= 0).length / lays.length;
+    if (T) {                                                                       // trump contract: take it before it can be ruffed
+      const dumTr = inSuit(st.hands[dum], T).length;
+      const dSuitAfter = dSuit.length - (st.trick.some((t) => t.seat === dum) ? 0 : 1);
+      if (S !== T && ((dumTr > 0 && dSuitAfter <= 0) || (pOut >= 0.5 && (dumTr > 0 || unseen(K, T).length > 0)))) return ace;
+      return null;
+    }
+    // notrump: the hold-up
+    const dummyLong = dSuit.length >= 3 && dSuit.filter((c) => cv(c) >= 10).length >= 2;
+    if (dummyLong && dummyEntries(st, K, S) < 1) return pOut >= 0.5 ? ace : lowCard;
+    return null;
+  }
+
+  /* ---------------- signals: giving ---------------- */
+  function countCard(st, seat, L, led) {
+    const mine = L.slice().sort(byHigh);
+    const by = playedBy(st)[seat].filter((c) => c[0] === led);
+    const O = by.concat(mine).sort(byHigh), n = O.length, k = by.length;           // our ORIGINAL holding in this suit, and how many we have played
+    let pick;
+    if (n === 2) pick = k === 0 ? O[0] : O[1];                                      // high-low shows two
+    else if (n % 2 === 1) pick = O[n - 1 - k];                                      // odd: low first, then next lowest
+    else pick = O[1 + k];                                                           // even: second highest, then third highest
+    if (!pick || !mine.includes(pick)) return null;
+    return pick;
+  }
+  function likesSuit(st, seat, su) {
+    const cs = inSuit(st.hands[seat], su).sort(byHigh), v = cs.map(cv);
+    return v.some((x) => x >= 12) || (v.includes(11) && v.includes(10)) || cs.length >= 5 && v[0] >= 11;
+  }
+  const off = (st, k) => !!(st.info && st.info.off && st.info.off.includes(k));      // switches parts off (for testing only)
+  function smartFollow(st, seat, L, K) {
+    const base = chooseFollow(st, seat, L, K);
+    const led = st.trick[0].card[0], partner = partnerOf(seat), leader = st.trick[0].seat;
+    const following = L[0][0] === led;
+    const cur = currentWinner(st.trick, st.trump);
+    if (following) {
+      const ace = L.find((c) => c[1] === 'A');
+      if (!off(st, 'ace') && ace && sideOf(cur.seat) !== sideOf(seat) && beats(ace, cur.card, st.trump) && L.length > 1) {
+        const d = aceDecision(st, seat, L, K, ace); if (d) return d;
+      }
+      if (!st.info.signals || off(st, 'sig')) return base;                           // signals are for a HUMAN partner to read (computer partners do not use them well)
+      if (sideOf(cur.seat) !== sideOf(seat) && beats(base, cur.card, st.trump)) return base;      // we are trying to win the trick: no signal
+      if (cv(base) > 10) return base;
+      const spots = L.filter((c) => cv(c) <= 10).sort(byHigh);
+      if (!spots.length) return base;
+      if (leader === partner && !off(st, 'att')) {                                   // partner led: ATTITUDE (high = like, low = no)
+        if (likesSuit(st, seat, led)) return spots.find((c) => cv(c) <= 9) || spots[0];
+        return spots[spots.length - 1];
+      }
+      if (sideOf(leader) === sideOf(st.declarer) && !off(st, 'cnt')) {               // declarer / dummy led: COUNT
+        const c = countCard(st, seat, L, led);
+        if (c && cv(c) <= 10 && !(sideOf(cur.seat) !== sideOf(seat) && beats(c, cur.card, st.trump))) return c;
+      }
+      return base;
+    }
+    if (st.trump && base[0] === st.trump) return base;                               // a ruff
+    return off(st, 'disc') ? base : (smartDiscard(st, seat, L, K) || base);
+  }
+  // a discard: keep guards and winners; the card says "I do not like THIS suit" (low) — only the first discard in a suit matters
+  function smartDiscard(st, seat, L, K) {
+    const dum = st.hands[st.dummy];
+    let best = null, bestScore = Infinity;
+    for (const s of SUITS) {
+      const cs = inSuit(L, s).sort(byHigh); if (!cs.length) continue;
+      let score = 0;
+      if (s === st.trump) score += 50;
+      score += cs.filter((c) => isMaster(st, K, c)).length * 8;
+      if (st.firstLed[seat] === s && !st.trump) score += 6;
+      if (st.firstLed[partnerOf(seat)] === s) score += 4;
+      if (cs.length === 2 && cv(cs[0]) >= 12) score += 5;
+      if (cs.length === 1 && cv(cs[0]) >= 11) score += 5;
+      const dS = inSuit(dum, s).sort(byHigh);
+      if (dS.length >= 3 && cs.length <= dS.length && cs.some((c) => cv(c) > cv(dS[dS.length - 1]))) score += 14;      // do not give up a guard over dummy's long suit
+      score -= cs.length * 0.5;
+      if (score < bestScore) { bestScore = score; best = cs[cs.length - 1]; }
+    }
+    return best;
+  }
+  function smartLead(st, seat, K) {
+    const base = defenderLead(st, seat, K);
+    if (!st.info.reads || off(st, 'sw')) return base;                                // acting on partner's signals: off unless asked for (it cost tricks in testing)
+    const sig = readSignals(st, seat);
+    const s0 = base[0], mine = st.hands[seat];
+    // partner discouraged the suit we led, and we hold no master in it: lead something else (the old chooser, with that suit set aside)
+    if (sig.att[s0] === -1 && st.firstLed[seat] === s0 && !isMaster(st, K, base) && mine.some((c) => c[0] !== s0 && c[0] !== st.trump)) {
+      const rest = Object.assign({}, st, { hands: Object.assign({}, st.hands, { [seat]: mine.filter((c) => c[0] !== s0) }) });
+      const alt = defenderLead(rest, seat, K);
+      // partner's discards point the way: if partner showed a liking for a suit we hold, prefer it
+      const liked = SUITS.find((su) => sig.pref[su] === 1 && inSuit(mine, su).length);
+      if (liked) { const cs = inSuit(mine, liked).sort(byHigh); return seqTop(cs) || cs.length === 2 ? cs[0] : cs[cs.length - 1]; }
+      return alt;
+    }
+    return base;
+  }
+  function smartPlay(st, seat, L, K) {
+    if (!st.trick.length) {
+      if (st.history.length === 0) return off(st, 'lead') ? openingLead(st, seat) : smartOpeningLead(st, seat);
+      return off(st, 'sw') ? defenderLead(st, seat, K) : smartLead(st, seat, K);
+    }
+    return smartFollow(st, seat, L, K);
+  }
+
   const api = { RANKS, SUITS, SEATS, rv, cv, nextSeat, partnerOf, sideOf, hcpOf, inSuit, sortHand, handString, rng, dealHands,
-    miniSetup, suggestContract, miniScore, newPlay, turnOf, legalCards, currentWinner, playCard, botPlay, openingLead, isMaster, knowledge };
+    miniSetup, suggestContract, miniScore, newPlay, turnOf, legalCards, currentWinner, playCard, botPlay, openingLead, isMaster, knowledge,
+    buildModel, sampleLayout, sampleLayouts, cardOdds, layoutMisfit, playedBy, knownVoids, interpretAuction, smartModel, smartSample, smartOpeningLead, readSignals };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Play = api;
 })(this);
@@ -5525,7 +5968,7 @@ BQ_LESSONS.basics = {
     }).join('');
     render(`<div class="wrap">
       <div class="hero"><h1>${p.avatar} ${esc(p.name)}’s Quest Map</h1><p>Pick a lesson. Each one takes about 10–15 minutes and ends with a ⭐ Challenge!</p></div>
-      ${window.BQ_MINI && window.BQ_MINI.hasDuplicate ? '<button class="free-play xmas-tile" id="xmas-play"><span class="ic">🎄</span><span><b>Pre-Christmas Bridge Challenge</b><br><span class="bl">8 boards, the same for everyone — you declare, and results are matchpointed!</span></span><span class="go">Play ▶</span></button>' : ''}
+      ${window.BQ_XMAS_ON && window.BQ_MINI && window.BQ_MINI.hasDuplicate ? '<button class="free-play xmas-tile" id="xmas-play"><span class="ic">🎄</span><span><b>Pre-Christmas Bridge Challenge</b><br><span class="bl">8 boards, the same for everyone — you declare, and results are matchpointed!</span></span><span class="go">Play ▶</span></button>' : ''}
       <button class="free-play" id="free-play"><span class="ic">🎲</span><span><b>Free Play: MiniBridge</b><br><span class="bl">Play whole hands against the computer — no bidding, just play!</span></span><span class="go">Play ▶</span></button>
       ${window.BQ_MINI && window.BQ_MINI.hasDuplicate ? '<button class="free-play dup-tile" id="dup-play"><span class="ic">🏆</span><span><b>Duplicate MiniBridge</b><br><span class="bl">Play the same deals as everyone else and see how you compare!</span></span><span class="go">Play ▶</span></button>' : ''}
       <button class="free-play home-tile" id="home-score"><span class="ic">🏠</span><span><b>Score a game at home</b><br><span class="bl">Rubber bridge or Chicago — keeps score for your 4-person game and tracks dealer &amp; vulnerability.</span></span><span class="go">Open ▶</span></button>
@@ -6449,7 +6892,10 @@ BQ_LESSONS.basics = {
   /* ---------------- play ---------------- */
   function beginPlay(contract) {
     G.contract = contract;
-    G.st = P.newPlay(G.hands, contract, G.m.declarer);
+    // Free Play and the Christmas challenge use the smarter defenders (everyone's HCP is announced at the table).  The ordinary
+    // Duplicate game keeps the original defenders so results already on the server stay comparable.
+    const smartDef = !G.dup || G.dup.game === 'xmas';
+    G.st = P.newPlay(G.hands, contract, G.m.declarer, smartDef ? { smart: true, signals: G.side === 'EW', hcp: G.m.hcp } : null);
     G.lastTrick = null;
     Q.setBusy(true);
     window.scrollTo(0, 0);
