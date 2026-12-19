@@ -75,6 +75,10 @@ h1, h2, h3 { margin: 0 0 .4em; line-height: 1.2; }
 .sidecard .pl { color: var(--muted); font-size: .9rem; min-height: 1.2em; }
 .sidecard .big { font-size: 2.6rem; font-weight: 900; line-height: 1.1; margin: 4px 0; }
 .sidecard .big.neg { color: var(--bad); }
+.ab { border-top: 2px solid var(--ink); border-bottom: 2px solid var(--ink); margin: 8px 0; padding: 4px 0; }
+.ab div { display: flex; justify-content: space-between; padding: 2px 0; }
+.ab div + div { border-top: 2px solid var(--ink); }
+.ab span { color: var(--muted); font-size: .9rem; }
 .badge { display: inline-block; font-weight: 800; font-size: .8rem; border-radius: 999px; padding: 2px 10px; margin-right: 6px; }
 .badge.vul { background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad); }
 .badge.nv { background: var(--good-bg); color: var(--good); border: 1px solid var(--good); }
@@ -146,8 +150,6 @@ const HS = (function () {
   const OPP = { NS: 'EW', EW: 'NS' };
   const SIDE_NAME = { NS: 'North-South', EW: 'East-West' };
   const SUIT_SYM = { C: '♣', D: '♦', H: '♥', S: '♠', NT: 'NT' };
-  const HONORS = { four: 100, five: 150, aces: 150 };
-  const HONOR_TEXT = { four: '4 trump honors in one hand', five: '5 trump honors in one hand', aces: '4 aces in one hand (no-trump)' };
   const nextSeat = (s) => SEATS[(SEATS.indexOf(s) + 1) % 4];
 
   function baseTrickPoints(level, suit) {
@@ -205,7 +207,7 @@ const HS = (function () {
   function replay(st) {
     const mode = st.mode;
     let dealer = st.firstDealer || 'N', dealNo = 1;
-    const P = { NS: 0, EW: 0 }, games = { NS: 0, EW: 0 }, total = { NS: 0, EW: 0 };
+    const P = { NS: 0, EW: 0 }, games = { NS: 0, EW: 0 }, total = { NS: 0, EW: 0 }, above_ = { NS: 0, EW: 0 }, below_ = { NS: 0, EW: 0 };
     const rows = []; let over = false;
     let chiVul = chicagoVul(1, dealer);   // Chicago: fixed per deal number, kept if a deal is passed out
     const vulNow = () => (mode === 'rubber' ? { NS: games.NS > 0, EW: games.EW > 0 } : chiVul);
@@ -221,6 +223,7 @@ const HS = (function () {
           if (games[s] === 1 && games[OPP[s]] === 0) { row[s].above += 300; row.notes.push(`${SIDE_NAME[s]}: 300 for the one game won`); }
           if (P[s] > 0) { row[s].above += 100; row.notes.push(`${SIDE_NAME[s]}: 100 for the part-score`); }
         }
+        for (const s of ['NS', 'EW']) above_[s] += row[s].above;
         total.NS += row.NS.above; total.EW += row.EW.above; over = true; rows.push(row); break;
       }
       const trick = { NS: 0, EW: 0 }, above = { NS: 0, EW: 0 };
@@ -229,10 +232,6 @@ const HS = (function () {
         const r = scoreContract({ level: rec.level, suit: rec.suit, dbl: rec.dbl || '', vul: vul[side], result: rec.result });
         trick[side] = r.trick; above[side] += r.above; above[OPP[side]] += r.defAbove;
         row.desc = describeContract(rec); row.lines = r.lines;
-        if (rec.honors && rec.honors.type && rec.honors.type !== 'none') {
-          const hp = HONORS[rec.honors.type]; above[rec.honors.side] += hp;
-          row.notes.push(`Honors: ${SIDE_NAME[rec.honors.side]} ${hp} (${HONOR_TEXT[rec.honors.type]})`);
-        }
       } else { // manual score entry
         row.desc = 'Score entered directly';
         for (const s of ['NS', 'EW']) { trick[s] = rec.trick[s] || 0; above[s] = rec.other[s] || 0; }
@@ -264,17 +263,18 @@ const HS = (function () {
           over = true;
         }
       }
+      for (const s of ['NS', 'EW']) { above_[s] += row[s].above; below_[s] += row[s].below; }
       total.NS += row.NS.above + row.NS.below; total.EW += row.EW.above + row.EW.below;
       dealer = nextSeat(dealer); rows.push(row);
       if (over) break;
     }
     const vul = over ? null : vulNow();
-    return { mode, rows, dealer, dealNo, vul, total, P, games, over };
+    return { mode, rows, dealer, dealNo, vul, total, above: above_, below: below_, P, games, over };
   }
 
   const HELP = {
     rubber: [
-      'Trick scores for the contract go <b>below the line</b>; everything else (overtricks, slams, penalties, honors, rubber bonus) goes <b>above</b>.',
+      'Trick scores for the contract go <b>below the line</b>; everything else (overtricks, slams, penalties, rubber bonus) goes <b>above</b>.',
       'First side to reach 100 below the line wins a <b>game</b>; then both sides start again from zero below the line. A side that has won a game is <b>vulnerable</b>.',
       'First side to win two games wins the <b>rubber</b>: bonus 700 if the opponents won no game, 500 if they won one. Highest total wins.',
       'Stopping early? “End rubber early” gives 300 for the only game won and 100 for a part-score in the unfinished game.'
@@ -290,11 +290,10 @@ const HS = (function () {
       'Trick values: ♣♦ 20 each, ♥♠ 30 each, NT 40 for the first and 30 for the rest. Doubled ×2, redoubled ×4.',
       'Overtricks: undoubled = trick value; doubled 100 (200 vul); redoubled 200 (400 vul). “Insult” for making a doubled/redoubled contract: 50/100.',
       'Slam bonus: small (6) 500 / 750 vul; grand (7) 1000 / 1500 vul.',
-      'Down, undoubled: 50 each (100 vul). Doubled, not vul: 100, 200, 200, then 300 each; vul: 200, then 300 each. Redoubled = twice the doubled score.',
-      'Honors (optional): 100 for four trump honors in one hand, 150 for five, or 150 for four aces in one hand at no-trump — scored above the line to whoever held them, win or lose.'
+      'Down, undoubled: 50 each (100 vul). Doubled, not vul: 100, 200, 200, then 300 each; vul: 200, then 300 each. Redoubled = twice the doubled score.'
     ]
   };
-  return { SEATS, SEAT_NAME, SIDE, OPP, SIDE_NAME, SUIT_SYM, HONORS, HONOR_TEXT, HELP, nextSeat, scoreContract, chicagoVul, describeContract, replay, baseTrickPoints };
+  return { SEATS, SEAT_NAME, SIDE, OPP, SIDE_NAME, SUIT_SYM, HELP, nextSeat, scoreContract, chicagoVul, describeContract, replay, baseTrickPoints };
 })();
 /*LOGIC-END*/
 </script>
@@ -302,7 +301,7 @@ const HS = (function () {
 <script>
 (function () {
   'use strict';
-  const { SEATS, SEAT_NAME, SIDE, SIDE_NAME, SUIT_SYM, HONOR_TEXT, HELP } = HS;
+  const { SEATS, SEAT_NAME, SIDE, SIDE_NAME, SUIT_SYM, HELP } = HS;
   const KEY = 'bq-homescore-v1';
   const app = document.getElementById('app');
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -313,7 +312,7 @@ const HS = (function () {
   let showHelp = false;
 
   function freshForm(tab) {
-    return { tab: tab || 'contract', declarer: null, level: null, suit: null, dbl: '', made: true, n: 0, honType: 'none', honSide: 'NS', m: { NStrick: '', NSother: '', EWtrick: '', EWother: '' } };
+    return { tab: tab || 'contract', declarer: null, level: null, suit: null, dbl: '', made: true, n: 0, m: { NStrick: '', NSother: '', EWtrick: '', EWother: '' } };
   }
   function load() { try { const j = JSON.parse(localStorage.getItem(KEY)); if (j && j.mode && Array.isArray(j.deals)) return j; } catch (e) {} return null; }
   function save() { try { if (st) localStorage.setItem(KEY, JSON.stringify(st)); else localStorage.removeItem(KEY); } catch (e) {} }
@@ -390,7 +389,6 @@ const HS = (function () {
     if (!form.declarer || !form.level || !form.suit) return null;
     const r = { kind: 'contract', declarer: form.declarer, level: form.level, suit: form.suit, dbl: form.dbl, result: form.made ? form.n : -form.n };
     if (!form.made && form.n < 1) return null;
-    if (form.honType !== 'none') r.honors = { type: form.honType, side: form.honSide };
     return r;
   }
 
@@ -425,7 +423,8 @@ const HS = (function () {
       if (mode === 'rubber') extra += `<span class="badge info">Games won: ${sheet.games[s]}</span>`;
       if (!sheet.over && sheet.P[s] > 0) extra += `<span class="badge info">Part-score: ${sheet.P[s]}</span>`;
       return `<div class="sidecard ${s === 'EW' ? 'ew' : ''}"><div class="sn">${SIDE_NAME[s]}</div><div class="pl">${nm}&nbsp;</div>
-        <div class="big ${T[s] < 0 ? 'neg' : ''}">${num(T[s])}</div><div>${extra}</div></div>`;
+        <div class="big ${T[s] < 0 ? 'neg' : ''}">${num(T[s])}</div><div class="muted small" style="margin-top:-2px">Total</div>
+        ${mode === 'rubber' ? `<div class="ab"><div><span>Above the line</span><b>${num(sheet.above[s])}</b></div><div><span>Below the line</span><b>${num(sheet.below[s])}</b></div></div>` : ''}<div>${extra}</div></div>`;
     };
     let html = `<div class="hero"><h1>${mode === 'rubber' ? '🃏 Rubber bridge' : '🏙️ Chicago'}</h1></div><div class="boards">${sideCard('NS')}${sideCard('EW')}</div>`;
 
@@ -473,13 +472,10 @@ const HS = (function () {
         <div class="fld"><div class="lab">Suit</div><div class="seg suits" id="f-suit">${['C', 'D', 'H', 'S', 'NT'].map((s) => `<button data-v="${s}" class="${f.suit === s ? 'sel' : ''}">${sym(s)}</button>`).join('')}</div></div>
         <div class="fld"><div class="lab">Doubled?</div><div class="seg" id="f-dbl">${[['', 'No'], ['X', 'Doubled (X)'], ['XX', 'Redoubled (XX)']].map(([v, t]) => `<button data-v="${v}" class="${f.dbl === v ? 'sel' : ''}">${t}</button>`).join('')}</div></div>
         <div class="fld"><div class="lab">Result</div><div class="seg" id="f-made"><button data-v="1" class="${f.made ? 'sel' : ''}">Made it ✔</button><button data-v="0" class="${!f.made ? 'sel' : ''}">Went down ✘</button></div>
-          <div style="margin-top:8px"><select id="f-n">${opts.join('')}</select></div></div>
-        <details ${f.honType !== 'none' ? 'open' : ''}><summary>Honors (optional)</summary>
-          <div class="fld" style="margin-top:10px"><div class="seg" id="f-honside">${['NS', 'EW'].map((s) => `<button data-v="${s}" class="${f.honSide === s ? 'sel' : ''}">${SIDE_NAME[s]}</button>`).join('')}</div></div>
-          <select id="f-hon"><option value="none">No honors</option>${Object.keys(HONOR_TEXT).map((k) => `<option value="${k}" ${f.honType === k ? 'selected' : ''}>${HONOR_TEXT[k]} (${HS.HONORS[k]})</option>`).join('')}</select></details>`;
+          <div style="margin-top:8px"><select id="f-n">${opts.join('')}</select></div></div>`;
     } else if (f.tab === 'score') {
       body = `<p class="muted" style="margin-top:0">Already know the score? Enter it for whichever side(s) scored. The program adds any <b>${mode2() === 'rubber' ? 'game and rubber' : 'game'} bonus</b> for you.</p>
-        <div class="manual-grid"><span></span><span class="h">${mode2() === 'rubber' ? 'BELOW THE LINE' : 'CONTRACT'} (made-contract tricks)</span><span class="h">${mode2() === 'rubber' ? 'ABOVE THE LINE' : 'BONUSES / PENALTIES'} (overtricks, slams, undertricks, honors…)</span>
+        <div class="manual-grid"><span></span><span class="h">${mode2() === 'rubber' ? 'BELOW THE LINE' : 'CONTRACT'} (made-contract tricks)</span><span class="h">${mode2() === 'rubber' ? 'ABOVE THE LINE' : 'BONUSES / PENALTIES'} (overtricks, slams, undertricks…)</span>
           <b>North-South</b><input type="number" inputmode="numeric" min="0" step="10" data-m="NStrick" placeholder="0" value="${esc(f.m.NStrick)}"><input type="number" inputmode="numeric" min="0" step="10" data-m="NSother" placeholder="0" value="${esc(f.m.NSother)}">
           <b>East-West</b><input type="number" inputmode="numeric" min="0" step="10" data-m="EWtrick" placeholder="0" value="${esc(f.m.EWtrick)}"><input type="number" inputmode="numeric" min="0" step="10" data-m="EWother" placeholder="0" value="${esc(f.m.EWother)}"></div>`;
     } else {
@@ -502,6 +498,7 @@ const HS = (function () {
       return rub ? `<td class="n">${b ? `<div>${b} <span class="muted small">below</span></div>` : ''}${a ? `<div>${a} <span class="muted small">above</span></div>` : ''}</td>` : `<td class="n">${num(a + b)}</td>`;
     };
     h += sheet.rows.map((r) => `<tr><td>${r.no}</td><td>${SEAT_NAME[r.dealer][0]}</td><td>${esc(r.desc)}${r.notes.map((n) => `<div class="note">${esc(n)}</div>`).join('')}</td>${cell(r, 'NS')}${cell(r, 'EW')}</tr>`).join('');
+    if (rub) h += `<tr class="tot"><td colspan="3">Above the line</td><td class="n">${num(sheet.above.NS)}</td><td class="n">${num(sheet.above.EW)}</td></tr><tr class="tot"><td colspan="3">Below the line</td><td class="n">${num(sheet.below.NS)}</td><td class="n">${num(sheet.below.EW)}</td></tr>`;
     h += `<tr class="tot"><td colspan="3">Total</td><td class="n">${num(sheet.total.NS)}</td><td class="n">${num(sheet.total.EW)}</td></tr></tbody></table></div></div>`;
     return h;
   }
@@ -515,9 +512,7 @@ const HS = (function () {
     seg('f-suit', (v) => (form.suit = v));
     seg('f-dbl', (v) => (form.dbl = v));
     seg('f-made', (v) => { form.made = v === '1'; form.n = form.made ? 0 : 1; });
-    seg('f-honside', (v) => (form.honSide = v));
     const n = document.getElementById('f-n'); if (n) n.onchange = () => { form.n = +n.value; rerender(); };
-    const hon = document.getElementById('f-hon'); if (hon) hon.onchange = () => { form.honType = hon.value; rerender(); };
     app.querySelectorAll('[data-m]').forEach((i) => (i.oninput = () => {
       form.m[i.dataset.m] = i.value;
       const rec = currentDeal();
