@@ -357,6 +357,10 @@ table.auction4 td { text-align: center; padding: 4px 8px; font-weight: 900; font
 .free-play.dup-tile .go { color: #6d28d9; }
 .free-play.xmas-tile { background: linear-gradient(90deg, #ffe4e4, #e4f6e4); border-color: #c0392b; }
 .free-play.xmas-tile .go { color: #b0261b; }
+.map-filter { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 14px; }
+.map-filter button { background: rgba(255,255,255,.16); color: #fff; border: 2px solid rgba(255,255,255,.4); border-radius: 999px; padding: 7px 16px; font-weight: 800; }
+.map-filter button .n { opacity: .75; font-weight: 700; margin-left: 2px; }
+.map-filter button.sel { background: #fff; color: var(--felt-dark); border-color: #fff; }
 .free-play.home-tile { background: linear-gradient(90deg, #e3f1ff, #fff); border-color: #2563eb; }
 .free-play.home-tile .go { color: #1d4ed8; }
 .home-link { display: block; margin: 16px auto 0; background: none; border: 0; color: #fff; font-weight: 800; text-decoration: underline; opacity: .92; }
@@ -6112,19 +6116,23 @@ BQ_LESSONS.basics = {
   }
 
   /* ---------------- lesson map ---------------- */
-  function showMap() {
+  const FILTERS = [['all', 'All lessons'], ['bid', '🗣️ Bidding'], ['play', '✋ Declarer play'], ['defense', '🛡️ Defense']];
+  function mapFilter() { try { const f = localStorage.getItem('bq.mapFilter'); return FILTERS.some((x) => x[0] === f) ? f : 'all'; } catch (e) { return 'all'; } }
+  function showMap(keep) {
     const p = store.player();
     if (!p) return showHome();
     syncProgress();
+    const filter = mapFilter();
     const KIND = { bid: 'Bidding', play: 'Card Play', defense: 'Defense', review: 'Review', boss: 'Final Boss' };
     const tiles = COURSE.map((c, idx) => {
+      if (filter !== 'all' && c.kind !== filter) return '';                    // Basics and the Final Bosses show under "All lessons" only
       const L = LESSONS[c.id];
       const isDef = c.kind === 'defense', isBoss = c.kind === 'boss';
       const label = isBoss ? 'Final Boss' : `Lesson ${idx} · ${KIND[c.kind] || ''}`;
       const r = p.results && p.results[c.id];
       const best = r && r.best;
       const gr = best ? `<span class="grade-badge ${gradeCls(best.grade)}">${best.grade}</span><div>${starsHTML(best.stars)}</div>${best.challenge ? '<div title="Challenge solved">🏆</div>' : ''}` : '';
-      return (c.section ? `<div class="section-title" style="grid-column:1/-1">${fmt(c.section)}</div>` : '') + `<button class="lesson-tile k-${c.kind} ${isDef ? 'defense' : ''} ${isBoss ? 'boss' : ''} ${L ? '' : 'soon'}" data-id="${c.id}" ${L ? '' : 'disabled'}>
+      return (c.section && filter === 'all' ? `<div class="section-title" style="grid-column:1/-1">${fmt(c.section)}</div>` : '') + `<button class="lesson-tile k-${c.kind} ${isDef ? 'defense' : ''} ${isBoss ? 'boss' : ''} ${L ? '' : 'soon'}" data-id="${c.id}" ${L ? '' : 'disabled'}>
         <div class="ic">${c.icon}</div>
         <div class="tx"><div class="num">${label}</div><div class="tt">${fmt(c.title)}</div><div class="bl">${fmt(c.blurb)}</div></div>
         <div class="gr">${gr}</div></button>`;
@@ -6134,9 +6142,11 @@ BQ_LESSONS.basics = {
       ${window.BQ_XMAS_ON && window.BQ_MINI && window.BQ_MINI.hasDuplicate ? '<button class="free-play xmas-tile" id="xmas-play"><span class="ic">🎄</span><span><b>Pre-Christmas Mini-Bridge Challenge</b><br><span class="bl">8 boards, the same for everyone — you declare, and results are matchpointed. Open until Christmas morning!</span></span><span class="go">Play ▶</span></button>' : ''}
       ${window.BQ_MINI && window.BQ_MINI.hasDuplicate ? '<button class="free-play dup-tile" id="dup-play"><span class="ic">🏆</span><span><b>Duplicate MiniBridge</b><br><span class="bl">Play the same deals as everyone else and see how you compare!</span></span><span class="go">Play ▶</span></button>' : ''}
       <button class="free-play home-tile" id="home-score"><span class="ic">🏠</span><span><b>Score a game at home</b><br><span class="bl">Rubber bridge or Chicago — keeps score for your 4-person game and tracks dealer &amp; vulnerability.</span></span><span class="go">Open ▶</span></button>
+      <div class="map-filter" role="group" aria-label="Show lessons">${FILTERS.map(([k, label]) => `<button data-f="${k}" class="${k === filter ? 'sel' : ''}">${label}${k === 'all' ? '' : ` <span class="n">${COURSE.filter((c) => c.kind === k).length}</span>`}</button>`).join('')}</div>
       <div class="map">${tiles}</div>
-      <button class="free-play" id="free-play" style="margin-top:22px"><span class="ic">🎲</span><span><b>Free Play: MiniBridge</b><br><span class="bl">Play whole hands against the computer — no bidding, just play!</span></span><span class="go">Play ▶</span></button></div>`);
+      <button class="free-play" id="free-play" style="margin-top:22px"><span class="ic">🎲</span><span><b>Free Play: MiniBridge</b><br><span class="bl">Play whole hands against the computer — no bidding, just play!</span></span><span class="go">Play ▶</span></button></div>`, keep === 'keep' ? { keepScroll: true } : undefined);
     document.getElementById('home-score').onclick = () => { location.href = 'homescore.html'; };
+    app.querySelectorAll('.map-filter button').forEach((b) => (b.onclick = () => { try { localStorage.setItem('bq.mapFilter', b.dataset.f); } catch (e) { /* not remembered */ } showMap('keep'); }));
     app.querySelectorAll('.lesson-tile[data-id]').forEach((b) => (b.onclick = () => startLesson(b.dataset.id)));
     document.getElementById('free-play').onclick = () => window.BQ_MINI && window.BQ_MINI.start();
     const xmasTile = document.getElementById('xmas-play');
