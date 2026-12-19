@@ -13,7 +13,7 @@ const NEW = loadEngine(candFile);
 function playDeal(hands, contract, declarer, defenders) {
   // the same play is kept on two states (old and new engine); the declarer side always thinks with the OLD engine
   const hcp = {}; OLD.SEATS.forEach((x) => (hcp[x] = OLD.hcpOf(hands[x])));       // MiniBridge: everyone's HCP is announced at the table
-  const a = OLD.newPlay(hands, contract, declarer), b = NEW.newPlay(hands, contract, declarer, { smart: true, signals: process.env.SIG === '1', reads: process.env.READS === '1', hcp, off: (process.env.OFF || '').split(',').filter(Boolean) });
+  const a = OLD.newPlay(hands, contract, declarer), b = NEW.newPlay(hands, contract, declarer, { smart: true, mini: true, signals: process.env.SIG === '1', reads: process.env.READS === '1', hcp: process.env.HCP === 'none' ? undefined : hcp, ddTricks: process.env.DD ? +process.env.DD : undefined, off: (process.env.OFF || '').split(',').filter(Boolean) });
   const declSide = OLD.sideOf(declarer);
   let guard = 0;
   while (a.history.length < 13 && guard++ < 80) {

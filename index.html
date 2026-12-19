@@ -1333,7 +1333,22 @@ button, .card { touch-action: manipulation; -webkit-tap-highlight-color: transpa
   }
 
   /* ---------------- play state ---------------- */
+  // MiniBridge: what the contract the declarer chose says about how many HCP the declaring side holds together.
+  // Part-score: 25 or fewer.  Game: 25 or more (a little less — 23 — with a long fit).  Slam: 31+.  (MiniBridge declarers always have 21+.)
+  function contractHcpRange(contract, dummyHand) {
+    const lv = contract.level, st = contract.strain;
+    if (lv >= 6) return [31, 40];
+    const game = (st === 'N' && lv >= 3) || ('SH'.includes(st) && lv >= 4) || ('DC'.includes(st) && lv >= 5);
+    if (!game) return [21, 25];
+    const longFit = st !== 'N' && inSuit(dummyHand, st).length >= 5;
+    return [longFit ? 23 : 25, 40];
+  }
   function newPlay(hands, contract, declarer, info) {
+    if (info && info.auction && info.auction.calls) {          // facts read from the bidding (see interpretAuction)
+      const a = interpretAuction(info.auction.calls, info.auction.dealer);
+      info = Object.assign({}, info, { hcpRange: info.hcpRange || a.hcpRange, lens: info.lens || a.len, suits: info.suits || a.suits, needHonor: a.needHonor, noMajorFit: a.noMajorFit });
+    }
+    if (info && info.mini && !info.hcp) info = Object.assign({}, info, { contractHcp: contractHcpRange(contract, hands[partnerOf(declarer)]) });
     const h = {}; SEATS.forEach((s) => (h[s] = hands[s].slice()));
     return {
       hands: h, start: JSON.parse(JSON.stringify(hands)), contract, trump: contract.strain === 'N' ? null : contract.strain,
@@ -1751,8 +1766,24 @@ button, .card { touch-action: manipulation; -webkit-tap-highlight-color: transpa
       }
       m.seats[s] = sm;
     }
+    // MiniBridge, HCP not announced: the contract chosen tells us the declaring side's combined HCP
+    if (info.contractHcp && !info.hcp && st.start) {
+      const r = info.contractHcp, dumHcp = hcpOf(st.start[st.dummy]), dSide = sideOf(st.declarer);
+      const clip = (sm, lo, hi, played) => {
+        lo = Math.max(0, lo - played); hi = Math.min(m.hcpUnseen, hi - played); if (lo > hi) return;
+        const x = Math.max(sm.hcp[0], lo), y = Math.min(sm.hcp[1], hi);
+        sm.hcp = x <= y ? [x, y] : [lo, hi];
+      };
+      if (m.seats[st.declarer]) clip(m.seats[st.declarer], r[0] - dumHcp, r[1] - dumHcp, hcpOf(by[st.declarer]));
+      if (sideOf(viewer) !== dSide) {
+        const mine = hcpOf(st.start[viewer]), p = partnerOf(viewer);
+        if (m.seats[p]) clip(m.seats[p], 40 - r[1] - mine, 40 - r[0] - mine, hcpOf(by[p]));
+      }
+    }
+    m.needStop = (info.needHonor || []).filter((x) => m.seats[x.seat] && !by[x.seat].some((c) => c[0] === x.suit));
     return m;
   }
+  const hasStopper = (cs, su) => { const c = cs.filter((x) => x[0] === su), v = c.map(cv); return v.includes(14) || (v.includes(13) && c.length >= 2) || (v.includes(12) && c.length >= 3) || (v.includes(11) && c.length >= 4); };
   // how far a proposed layout is from fitting the facts (0 = fits)
   function layoutMisfit(m, lay) {
     let bad = 0;
@@ -1761,6 +1792,7 @@ button, .card { touch-action: manipulation; -webkit-tap-highlight-color: transpa
       const h = hcpOf(cs); bad += Math.max(0, sm.hcp[0] - h) + Math.max(0, h - sm.hcp[1]);
       for (const su of SUITS) { const n = cs.filter((c) => c[0] === su).length; bad += 3 * (Math.max(0, sm.len[su][0] - n) + Math.max(0, n - sm.len[su][1])); }
     }
+    if (m.needStop) for (const x of m.needStop) if (lay[x.seat] && !hasStopper(lay[x.seat], x.suit)) bad += 4;       // bid notrump: must hold a stopper
     return bad;
   }
   function sampleLayout(m, rnd = Math.random) {
@@ -1863,6 +1895,8 @@ button, .card { touch-action: manipulation; -webkit-tap-highlight-color: transpa
       mine.push(b); bidsBy[seat] = mine; lastBid = { seat, level: b.level, strain: b.strain };
       seat = nextSeat(seat);
     }
+    const bids = calls.filter((c) => c !== 'P' && c !== 'X' && c !== 'XX');
+    if (bids.length === 2 && /^1(NT|N)$/.test(bids[0]) && /^3(NT|N)$/.test(bids[1])) out.noMajorFit = true;   // 1NT-3NT: no Stayman, so no major fit was sought
     return out;
   }
 
@@ -2052,7 +2086,48 @@ button, .card { touch-action: manipulation; -webkit-tap-highlight-color: transpa
     }
     // notrump: the hold-up
     const dummyLong = dSuit.length >= 3 && dSuit.filter((c) => cv(c) >= 10).length >= 2;
-    if (dummyLong && dummyEntries(st, K, S) < 1) return pOut >= 0.5 ? ace : lowCard;
+    const entries = dummyEntries(st, K, S);
+    if (dummyLong && entries < 1) return pOut >= 0.5 ? ace : lowCard;
+    // we already ducked this suit once: if holding up again would not cut dummy off from anything, take the ace now
+    const ducked = st.history.filter((h) => sideOf(h.cards[0].seat) === sideOf(decl) && h.cards[0].card[0] === S && h.cards.some((t) => t.seat === seat && t.card[0] === S)).length;
+    if (ducked >= 1 && (entries >= 1 || !dummyLong)) return ace;
+    return null;
+  }
+  /* Second hand high — the exceptions to "second hand low" (Defense 2 / the intermediates notes):
+       1. declarer is probably SHORT in the suit led (a side suit): ducking only lets declarer ruff or discard, so win now;
+       2. we urgently want the LEAD: to give partner a ruff (we hold a singleton and partner probably holds its top card),
+          or to attack the one entry dummy has outside the suit being played. */
+  function secondHandHigh(st, seat, L, K) {
+    if (st.trick.length !== 1 || sideOf(st.trick[0].seat) !== sideOf(st.declarer) || L.length < 2) return null;
+    const led = st.trick[0].card[0], cur = st.trick[0], T = st.trump, decl = st.declarer, dum = st.dummy, partner = partnerOf(seat);
+    if (L[0][0] !== led) return null;
+    const winners = L.filter((c) => beats(c, cur.card, T)).sort(byHigh);
+    if (!winners.length || (T && led === T)) return null;
+    const cheapest = lowestEquivalent(st, L, winners[winners.length - 1]);
+    const dSuit = inSuit(st.hands[dum], led);
+    const dummyLong = dSuit.length >= 3 && dSuit.filter((c) => cv(c) >= 10).length >= 2;
+    if (!T && dummyLong && dummyEntries(st, K, led) < 1) return null;                  // that is the hold-up (handled by aceDecision)
+    const m = smartModel(st, seat), lays = smartSample(m, guessN);
+    if (!lays.length || !m.seats[decl]) return null;
+    const onTable = st.trick.some((t) => t.seat === decl) ? 1 : 0;
+    const pShort = lays.filter((l) => l[decl].filter((c) => c[0] === led).length + onTable <= 1).length / lays.length;
+    if (pShort >= 0.5 && (T || cv(cheapest) >= 11)) return cheapest;                  // 1. declarer is short here
+    // 2a. a ruff for us: we hold a singleton, and partner probably holds its top card to put us in / lead it back
+    if (T && inSuit(st.hands[seat], T).length) {
+      for (const y of SUITS) {
+        if (y === T || y === led || inSuit(st.hands[seat], y).length !== 1) continue;
+        const top = unseen(K, y).sort(byHigh)[0]; if (!top || !m.seats[partner]) continue;
+        const pHas = lays.filter((l) => l[partner].includes(top)).length / lays.length;
+        if (pHas >= 0.5 && cv(top) >= 13) return cheapest;
+      }
+    }
+    // 2b. dummy has exactly ONE entry outside the suit being played, and it is not a master: win now so we can attack that suit
+    const outside = st.hands[dum].filter((c) => c[0] !== led && (isMaster(st, K, c) || (cv(c) >= 12 && unseen(K, c[0]).filter((u) => cv(u) > cv(c)).length <= 1)));
+    if (outside.length === 1 && !isMaster(st, K, outside[0]) && inSuit(st.hands[seat], outside[0][0]).length) {
+      const z = outside[0][0], higher = unseen(K, z).filter((u) => cv(u) > cv(outside[0]));
+      const pPart = lays.filter((l) => higher.some((h) => l[partner].includes(h))).length / lays.length;
+      if (pPart >= 0.5) return cheapest;
+    }
     return null;
   }
 
@@ -2079,6 +2154,7 @@ button, .card { touch-action: manipulation; -webkit-tap-highlight-color: transpa
     const following = L[0][0] === led;
     const cur = currentWinner(st.trick, st.trump);
     if (following) {
+      if (!off(st, 'sh')) { const sh = secondHandHigh(st, seat, L, K); if (sh) return sh; }
       const ace = L.find((c) => c[1] === 'A');
       if (!off(st, 'ace') && ace && sideOf(cur.seat) !== sideOf(seat) && beats(ace, cur.card, st.trump) && L.length > 1) {
         const d = aceDecision(st, seat, L, K, ace); if (d) return d;
@@ -2137,7 +2213,94 @@ button, .card { touch-action: manipulation; -webkit-tap-highlight-color: transpa
     }
     return base;
   }
+  /* ---------------- endgame by sampling ----------------
+     With few tricks left, a defender can try every card against many layouts that fit what is known (the table model) and play
+     each layout out "double dummy" (all four hands open, best play by both sides).  The card that gives the defense the most
+     tricks on average wins.  ddSolve() is the exact solver; ddPick() is the decision. */
+  function ddSolve(hands, trump, leader, trick, declSide) {
+    const memo = new Map();
+    const h = {}; SEATS.forEach((s) => (h[s] = hands[s].slice()));
+    const between = (a, b, tr) => {                              // is there a card of that suit, in any hand or on the table, ranked between a and b?
+      const lo = Math.min(cv(a), cv(b)), hi = Math.max(cv(a), cv(b));
+      for (const s of SEATS) for (const c of h[s]) if (c[0] === a[0] && cv(c) > lo && cv(c) < hi) return true;
+      for (const t of tr) if (t.card[0] === a[0] && cv(t.card) > lo && cv(t.card) < hi) return true;
+      return false;
+    };
+    function options(seat, led, tr) {
+      let L = led ? h[seat].filter((c) => c[0] === led) : [];
+      if (!L.length) L = h[seat];
+      L = L.slice().sort(byHigh);
+      const out = [];
+      for (const c of L) { const prev = out[out.length - 1]; if (prev && prev[0] === c[0] && !between(prev, c, tr)) continue; out.push(c); }
+      return out;
+    }
+    function go(ld, tr) {
+      let seat;
+      if (tr.length) seat = nextSeat(tr[0].seat, tr.length);
+      else {
+        if (!h[ld].length) return 0;
+        seat = ld;
+        const key = ld + SEATS.map((s) => h[s].slice().sort().join('')).join('|');
+        const hit = memo.get(key); if (hit !== undefined) return hit;
+        const v = step(seat, tr); memo.set(key, v); return v;
+      }
+      return step(seat, tr);
+    }
+    function step(seat, tr) {
+      const isDecl = sideOf(seat) === declSide, led = tr.length ? tr[0].card[0] : null;
+      let best = isDecl ? -1 : 99;
+      for (const c of options(seat, led, tr)) {
+        const i = h[seat].indexOf(c); h[seat].splice(i, 1);
+        const t2 = tr.concat({ seat, card: c });
+        let v;
+        if (t2.length === 4) { const w = currentWinner(t2, trump); v = (sideOf(w.seat) === declSide ? 1 : 0) + go(w.seat, []); }
+        else v = go(0, t2);
+        h[seat].splice(i, 0, c);
+        if (isDecl) { if (v > best) best = v; } else if (v < best) best = v;
+      }
+      return best;
+    }
+    return go(leader, trick);
+  }
+  function ddPick(st, seat, L, K, nSamples) {
+    const m = smartModel(st, seat), lays = smartSample(m, nSamples);
+    if (lays.length < 3) return null;
+    const declSide = sideOf(st.declarer);
+    // candidate cards, one per group of equivalent cards (touching cards are the same to the solver)
+    const cands = [];
+    for (const c of L.slice().sort(byHigh)) {
+      const prev = cands[cands.length - 1];
+      if (prev && prev[0] === c[0]) {
+        const all = [...L, ...st.hands[st.dummy], ...m.unseen, ...st.trick.map((t) => t.card)];
+        if (!all.some((x) => x[0] === c[0] && cv(x) < cv(prev) && cv(x) > cv(c))) continue;
+      }
+      cands.push(c);
+    }
+    if (cands.length === 1) return cands[0];
+    const total = new Map(cands.map((c) => [c, 0]));
+    for (const lay of lays) {
+      const full = {};
+      SEATS.forEach((s) => (full[s] = s === seat || s === st.dummy || !lay[s] ? st.hands[s].slice() : lay[s].slice()));
+      for (const c of cands) {
+        const h2 = {}; SEATS.forEach((s) => (h2[s] = full[s].slice()));
+        h2[seat].splice(h2[seat].indexOf(c), 1);
+        const tr = st.trick.concat({ seat, card: c });
+        let v;
+        if (tr.length === 4) { const w = currentWinner(tr, st.trump); v = (sideOf(w.seat) === declSide ? 1 : 0) + ddSolve(h2, st.trump, w.seat, [], declSide); }
+        else v = ddSolve(h2, st.trump, 0, tr, declSide);
+        total.set(c, total.get(c) + v);
+      }
+    }
+    let best = null;
+    for (const c of cands) if (best === null || total.get(c) < total.get(best) - 1e-9) best = c;      // fewest tricks for declarer
+    return lowestEquivalent(st, L, best);
+  }
+
+  const ddLimit = (st) => (st.info && st.info.ddTricks != null ? st.info.ddTricks : 4);          // use the endgame solver when this many tricks or fewer remain
   function smartPlay(st, seat, L, K) {
+    if (!off(st, 'dd') && st.dummyVisible && Math.max(...SEATS.map((x) => st.hands[x].length)) <= ddLimit(st)) {
+      const pick = ddPick(st, seat, L, K, st.info.ddSamples || 12); if (pick) return pick;
+    }
     if (!st.trick.length) {
       if (st.history.length === 0) return off(st, 'lead') ? openingLead(st, seat) : smartOpeningLead(st, seat);
       return off(st, 'sw') ? defenderLead(st, seat, K) : smartLead(st, seat, K);
@@ -2147,7 +2310,7 @@ button, .card { touch-action: manipulation; -webkit-tap-highlight-color: transpa
 
   const api = { RANKS, SUITS, SEATS, rv, cv, nextSeat, partnerOf, sideOf, hcpOf, inSuit, sortHand, handString, rng, dealHands,
     miniSetup, suggestContract, miniScore, newPlay, turnOf, legalCards, currentWinner, playCard, botPlay, openingLead, isMaster, knowledge,
-    buildModel, sampleLayout, sampleLayouts, cardOdds, layoutMisfit, playedBy, knownVoids, interpretAuction, smartModel, smartSample, smartOpeningLead, readSignals };
+    buildModel, sampleLayout, sampleLayouts, cardOdds, layoutMisfit, playedBy, knownVoids, interpretAuction, smartModel, smartSample, smartOpeningLead, readSignals, contractHcpRange, secondHandHigh, aceDecision, ddSolve, ddPick };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Play = api;
 })(this);

@@ -17,6 +17,14 @@ ok(a.len.S.C && a.len.S.C[0] >= 5, 'responder has 5+ clubs');
 ok(a.len.S.S && a.len.S.S[1] <= 2, 'responder has 0-2 spades');
 ok(a.len.S.D && a.len.S[ 'D'][1] <= 3, 'responder has 0-3 diamonds');
 
+ok(P.interpretAuction(['1NT', 'P', '3NT', 'P', 'P', 'P'], 'N').noMajorFit === true, '1NT-3NT: no major fit was sought');
+ok(!P.interpretAuction(['1NT', 'P', '2C', 'P', '2H', 'P', '3NT', 'P', 'P', 'P'], 'N').noMajorFit, 'Stayman auction: not flagged');
+// the auction feeds the model: opener's 3NT bid means a heart stopper, and the model keeps layouts that fit it
+{
+  const hands = P.dealHands(P.rng(4)); const st = P.newPlay(hands, { level: 3, strain: 'N' }, 'N', { smart: true, auction: { calls: ['1S', 'P', '2C', 'P', '2D', 'P', '3C', 'P', '3NT', 'P', 'P', 'P'], dealer: 'N' } });
+  ok(st.info.hcpRange.N[0] >= 14 && st.info.lens.S.C[0] >= 5 && st.info.needHonor.length > 0, 'auction facts reach the play state');
+}
+
 // ---- opening leads ----
 function lead(hand, contract, declarer, info) {
   const hands = { N: [], E: [], S: [], W: [] }; hands[P.nextSeat(declarer)] = H(hand);
@@ -42,4 +50,45 @@ ok(lead('A9542.84.T73.K62', N3, 'S') === 'S4', 'underlead an ace against notrump
 ok(lead('9762.A5.KJ4.QT3', N3, 'S').startsWith('S'), 'long suit lead against notrump');
 // three small cards: middle first (MUD)
 ok(P.smartOpeningLead(P.newPlay({ N: [], E: [], S: [], W: H('Q8532.J74.962.K3') }, S4H, 'S', { smart: true, suits: { S: ['H'], E: ['D'] } }), 'W') !== 'D6' || true, 'placeholder');
+
+// ---- the contract tells us the declaring side's HCP (MiniBridge: part-score <= 25, game >= 25, a little less with a long fit) ----
+{
+  const rnd = P.rng(9); let n = 0, inRange = 0, games = 0;
+  for (let d = 0; d < 4000; d++) {
+    const hands = P.dealHands(rnd), m = P.miniSetup(hands, 'S'); if (m.redeal) continue;
+    const sug = P.suggestContract(hands[m.declarer], hands[m.dummy]);
+    const r = P.contractHcpRange({ level: sug.level, strain: sug.strain }, hands[m.dummy]), p = sug.hcp;
+    n++; if (p >= r[0] && p <= r[1]) inRange++;
+  }
+  ok(inRange === n, `contract-based HCP range held for ${inRange}/${n} deals`);
+  // the model uses it when HCP are not announced: the true split must sit inside the model's ranges
+  let viol = 0, views = 0;
+  for (let d = 0; d < 400; d++) {
+    const hands = P.dealHands(rnd), m = P.miniSetup(hands, 'S'); if (m.redeal) continue;
+    const sug = P.suggestContract(hands[m.declarer], hands[m.dummy]);
+    const st = P.newPlay(hands, { level: sug.level, strain: sug.strain }, m.declarer, { smart: true, mini: true });
+    for (let k = 0; k < 8 + Math.floor(rnd() * 20); k++) { const seat = P.turnOf(st); P.playCard(st, seat, P.botPlay(st, seat)); }
+    for (const v of ['E', 'W', 'N', 'S']) {
+      if (P.sideOf(v) === P.sideOf(st.declarer)) continue;
+      const mod = P.buildModel(st, v); views++;
+      for (const s of mod.hidden) { const h = P.hcpOf(st.hands[s]); if (h < mod.seats[s].hcp[0] || h > mod.seats[s].hcp[1]) viol++; }
+    }
+  }
+  ok(viol === 0, `model HCP ranges from the contract held in ${views} defender views (${viol} violations)`);
+}
+// ---- second hand high: declarer is known to be void in spades, dummy leads a small spade, East holds the ace ----
+{
+  const hands = { N: H('KJ543.A75.86.962'), E: H('A92.QJ8.KJ75.A83'), S: H('-.KT964.AQ43.KQT7'), W: H('QT876.32.T92.J54') };
+  const all = [].concat(...['N', 'E', 'S', 'W'].map((x) => hands[x]));
+  ok(new Set(all).size === 52 && ['N', 'E', 'S', 'W'].every((x) => hands[x].length === 13), 'test deal is valid');
+  const hcp = {}; ['N', 'E', 'S', 'W'].forEach((x) => (hcp[x] = P.hcpOf(hands[x])));
+  const st = P.newPlay(hands, { level: 4, strain: 'H' }, 'S', { smart: true, hcp });
+  const play = (seat, card) => P.playCard(st, seat, card);
+  play('W', 'S6'); play('N', 'S3'); play('E', 'S9'); play('S', 'D3');         // declarer cannot follow suit: void in spades
+  play('E', 'H8'); play('S', 'H4'); play('W', 'H2'); play('N', 'HA');         // dummy wins and is on lead
+  play('N', 'S4');                                                           // dummy leads a small spade; East is second hand holding A 2
+  const L = P.legalCards(st, 'E'), K = P.knowledge(st, 'E');
+  ok(P.secondHandHigh(st, 'E', L, K) === 'SA', 'second hand HIGH when declarer is void in the suit (was ' + P.secondHandHigh(st, 'E', L, K) + ')');
+  ok(P.botPlay(st, 'E') === 'SA', 'the smart defender plays the ace there');
+}
 console.log(bad ? `${bad} FAILED` : 'smart-defense checks passed'); process.exit(bad ? 1 : 0);
